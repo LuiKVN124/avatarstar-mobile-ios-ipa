@@ -19,7 +19,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p "$RUNNER_TEMP/xcode_src"
-          gh release download v1.4.0-xcode-src -p "AvatarStarMobile_iOS_Xcode.zip" -D "$RUNNER_TEMP"
+          gh release download v1.5.0-xcode-src -p "AvatarStarMobile_iOS_Xcode.zip" -D "$RUNNER_TEMP"
           unzip -q "$RUNNER_TEMP/AvatarStarMobile_iOS_Xcode.zip" -d "$RUNNER_TEMP/xcode_src"
           rm -f "$RUNNER_TEMP/AvatarStarMobile_iOS_Xcode.zip"
 
@@ -83,14 +83,14 @@ jobs:
           ls -lh "$GITHUB_WORKSPACE/AvatarStarMobile.ipa"
           shasum -a 256 "$GITHUB_WORKSPACE/AvatarStarMobile.ipa"
 
-      - name: Publish AvatarStarMobile.ipa to GitHub Release (v1.4.0-ipa)
+      - name: Publish AvatarStarMobile.ipa to GitHub Release (v1.5.0-ipa)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v1.4.0-ipa >/dev/null 2>&1; then
-            gh release upload v1.4.0-ipa "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" --clobber
+          if gh release view v1.5.0-ipa >/dev/null 2>&1; then
+            gh release upload v1.5.0-ipa "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" --clobber
           else
-            gh release create v1.4.0-ipa "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" \
-              --title "AvatarStar VN Mobile iOS (.IPA) v1.4.0 - 100% Full Original Data" \
-              --notes "AvatarStar VN Mobile Unity iOS ARM64 IPA (100% Full 20,196 Original PDE Assets, 16 3D Maps, 5 Game Modes, 4 Occupations, 1,200+ Shop Items, 250+ Weapons, 3D Wings & Pets, Safe-Area Mobile UI)."
+            gh release create v1.5.0-ipa "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" \
+              --title "AvatarStar VN Mobile iOS Slim (.IPA) v1.5.0 - In-App Patcher & Full Gameplay Rewrite" \
+              --notes "AvatarStar VN Mobile Unity iOS ARM64 Slim IPA (downloads base PDEs + Cloudflare hot-patches in-app with Range resume; Chibi faces+3D ears, 5 classes incl. Samurai, 2-faction corner ground spawns, multi-touch isolated aiming, Steampunk Battle HUD & FPS/Sensitivity Settings)."
           fi
