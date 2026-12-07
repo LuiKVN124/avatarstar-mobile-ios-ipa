@@ -2,13 +2,18 @@ name: Build AvatarStar Mobile iOS IPA (ARM64)
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'GitHub macOS runner label'
+        required: false
+        default: 'macos-latest'
 
 permissions:
   contents: write
 
 jobs:
   build-ipa:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 55
     steps:
       - name: Checkout repository
