@@ -20,7 +20,21 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/xcode_src"
           gh release download v1.5.0-xcode-src -p "AvatarStarMobile_iOS_Xcode.zip" -D "$RUNNER_TEMP"
-          unzip -q "$RUNNER_TEMP/AvatarStarMobile_iOS_Xcode.zip" -d "$RUNNER_TEMP/xcode_src"
+          python3 - "$RUNNER_TEMP/AvatarStarMobile_iOS_Xcode.zip" "$RUNNER_TEMP/xcode_src" <<'PYEOF'
+          import os, shutil, sys, zipfile
+          src, dst = sys.argv[1], sys.argv[2]
+          with zipfile.ZipFile(src) as z:
+              for m in z.infolist():
+                  rel = m.filename.replace('\\', '/').lstrip('/')
+                  if not rel or rel.endswith('/'):
+                      continue
+                  out = os.path.join(dst, rel)
+                  if '..' in rel.split('/'):
+                      continue
+                  os.makedirs(os.path.dirname(out), exist_ok=True)
+                  with z.open(m) as fi, open(out, 'wb') as fo:
+                      shutil.copyfileobj(fi, fo)
+          PYEOF
           rm -f "$RUNNER_TEMP/AvatarStarMobile_iOS_Xcode.zip"
 
       - name: Compile Unity iOS ARM64 App via Xcode
