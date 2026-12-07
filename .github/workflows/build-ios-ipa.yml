@@ -1,0 +1,101 @@
+name: Build AvatarStar Mobile iOS IPA (ARM64)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Exported Unity iOS Xcode Project
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/xcode_src"
+          gh release download v1.4.0-xcode-src -p "AvatarStarMobile_iOS_Xcode.zip" -D "$RUNNER_TEMP"
+          unzip -q "$RUNNER_TEMP/AvatarStarMobile_iOS_Xcode.zip" -d "$RUNNER_TEMP/xcode_src"
+
+      - name: Compile Unity iOS ARM64 App via Xcode
+        run: |
+          PROJ_PATH=$(find "$RUNNER_TEMP/xcode_src" -maxdepth 3 -name "Unity-iPhone.xcodeproj" | head -n 1)
+          if [ -z "$PROJ_PATH" ]; then
+            echo "ERROR: Unity-iPhone.xcodeproj not found!"
+            ls -la "$RUNNER_TEMP/xcode_src"
+            exit 1
+          fi
+          WORK_DIR=$(dirname "$PROJ_PATH")
+          echo "Building Xcode project in: $WORK_DIR"
+          cd "$WORK_DIR"
+
+          # Fix Windows CRLF line endings & executable bits on Unity shell scripts and IL2CPP macOS compiler binaries
+          find . -maxdepth 3 -name "*.sh" -exec sed -i '' 's/\r$//' {} + || true
+          find . -maxdepth 3 -name "*.sh" -exec chmod +x {} + || true
+          chmod -R +x Il2CppOutputProject/IL2CPP || true
+          if [ -f "usymtoolarm64" ]; then chmod +x usymtoolarm64; fi
+          if [ -f "usymtool" ]; then chmod +x usymtool; fi
+
+          xcodebuild \
+            -project Unity-iPhone.xcodeproj \
+            -scheme Unity-iPhone \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            DEBUG_INFORMATION_FORMAT="dwarf" \
+            build
+
+      - name: Ad-Hoc Sign & Package AvatarStarMobile.ipa
+        run: |
+          APP_PATH=$(find "$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos" -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "ERROR: Built .app bundle not found!"
+            find "$RUNNER_TEMP/DerivedData" -maxdepth 4
+            exit 1
+          fi
+          echo "Packaging .app bundle: $APP_PATH"
+
+          if [ -d "$APP_PATH/Frameworks" ]; then
+            find "$APP_PATH/Frameworks" \( -name "*.framework" -o -name "*.dylib" \) | while read -r fw; do
+              codesign --force --sign - --timestamp=none "$fw" || true
+            done
+          fi
+          codesign --force --sign - --timestamp=none "$APP_PATH" || true
+
+          mkdir -p "$RUNNER_TEMP/ipa_pkg/Payload"
+          cp -R "$APP_PATH" "$RUNNER_TEMP/ipa_pkg/Payload/"
+          cd "$RUNNER_TEMP/ipa_pkg"
+          zip -qry "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" Payload
+          ls -lh "$GITHUB_WORKSPACE/AvatarStarMobile.ipa"
+          shasum -a 256 "$GITHUB_WORKSPACE/AvatarStarMobile.ipa"
+
+      - name: Publish AvatarStarMobile.ipa to GitHub Release (v1.4.0-ipa)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view v1.4.0-ipa >/dev/null 2>&1; then
+            gh release upload v1.4.0-ipa "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" --clobber
+          else
+            gh release create v1.4.0-ipa "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" \
+              --title "AvatarStar Mobile iOS (.IPA) v1.4.0" \
+              --notes "AvatarStar Mobile Unity iOS ARM64 IPA (Joystick Move, Shoot/ADS, 3-Weapon Switch, 3 Skills). Install via Sideloadly, AltStore, SideStore, TrollStore, ESign, or Feather."
+          fi
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AvatarStarMobile-IPA
+          path: AvatarStarMobile.ipa
