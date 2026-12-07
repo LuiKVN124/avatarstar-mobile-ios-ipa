@@ -24,7 +24,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p "$RUNNER_TEMP/xcode_src"
-          gh release download v1.5.0-xcode-src -p "AvatarStarMobile_iOS_Xcode.zip" -D "$RUNNER_TEMP"
+          gh release download v1.6.0-xcode-src -p "AvatarStarMobile_iOS_Xcode.zip" -D "$RUNNER_TEMP"
           python3 - "$RUNNER_TEMP/AvatarStarMobile_iOS_Xcode.zip" "$RUNNER_TEMP/xcode_src" <<'PYEOF'
           import os, shutil, sys, zipfile
           src, dst = sys.argv[1], sys.argv[2]
@@ -102,14 +102,14 @@ jobs:
           ls -lh "$GITHUB_WORKSPACE/AvatarStarMobile.ipa"
           shasum -a 256 "$GITHUB_WORKSPACE/AvatarStarMobile.ipa"
 
-      - name: Publish AvatarStarMobile.ipa to GitHub Release (v1.5.0-ipa)
+      - name: Publish AvatarStarMobile.ipa to GitHub Release (v1.6.0-ipa)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v1.5.0-ipa >/dev/null 2>&1; then
-            gh release upload v1.5.0-ipa "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" --clobber
+          if gh release view v1.6.0-ipa >/dev/null 2>&1; then
+            gh release upload v1.6.0-ipa "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" --clobber
           else
-            gh release create v1.5.0-ipa "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" \
-              --title "AvatarStar VN Mobile iOS Slim (.IPA) v1.5.0 - In-App Patcher & Full Gameplay Rewrite" \
-              --notes "AvatarStar VN Mobile Unity iOS ARM64 Slim IPA (downloads base PDEs + Cloudflare hot-patches in-app with Range resume; Chibi faces+3D ears, 5 classes incl. Samurai, 2-faction corner ground spawns, multi-touch isolated aiming, Steampunk Battle HUD & FPS/Sensitivity Settings)."
+            gh release create v1.6.0-ipa "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" \
+              --title "AvatarStar VN Mobile iOS Slim (.IPA) v1.6.0 - 100pct Official PDE Data" \
+              --notes "AvatarStar VN Mobile iOS ARM64 Slim IPA v1.6.0 (4 official classes only, 39 single-mesh maps, 20 official skills Lv.5, +20 EXP refit/decompose/gems, dual-hand shield, authentic PDE 3D muzzle flash/tracers/projectiles)."
           fi
