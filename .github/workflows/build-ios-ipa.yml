@@ -9,7 +9,7 @@ permissions:
 jobs:
   build-ipa:
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 55
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -21,6 +21,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/xcode_src"
           gh release download v1.4.0-xcode-src -p "AvatarStarMobile_iOS_Xcode.zip" -D "$RUNNER_TEMP"
           unzip -q "$RUNNER_TEMP/AvatarStarMobile_iOS_Xcode.zip" -d "$RUNNER_TEMP/xcode_src"
+          rm -f "$RUNNER_TEMP/AvatarStarMobile_iOS_Xcode.zip"
 
       - name: Compile Unity iOS ARM64 App via Xcode
         run: |
@@ -34,7 +35,6 @@ jobs:
           echo "Building Xcode project in: $WORK_DIR"
           cd "$WORK_DIR"
 
-          # Fix Windows CRLF line endings & executable bits on Unity shell scripts and IL2CPP macOS compiler binaries
           find . -maxdepth 3 -name "*.sh" -exec sed -i '' 's/\r$//' {} + || true
           find . -maxdepth 3 -name "*.sh" -exec chmod +x {} + || true
           chmod -R +x Il2CppOutputProject/IL2CPP || true
@@ -67,6 +67,7 @@ jobs:
             exit 1
           fi
           echo "Packaging .app bundle: $APP_PATH"
+          rm -rf "$RUNNER_TEMP/xcode_src"
 
           if [ -d "$APP_PATH/Frameworks" ]; then
             find "$APP_PATH/Frameworks" \( -name "*.framework" -o -name "*.dylib" \) | while read -r fw; do
@@ -76,9 +77,9 @@ jobs:
           codesign --force --sign - --timestamp=none "$APP_PATH" || true
 
           mkdir -p "$RUNNER_TEMP/ipa_pkg/Payload"
-          cp -R "$APP_PATH" "$RUNNER_TEMP/ipa_pkg/Payload/"
+          mv "$APP_PATH" "$RUNNER_TEMP/ipa_pkg/Payload/"
           cd "$RUNNER_TEMP/ipa_pkg"
-          zip -qry "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" Payload
+          zip -1 -qry "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" Payload
           ls -lh "$GITHUB_WORKSPACE/AvatarStarMobile.ipa"
           shasum -a 256 "$GITHUB_WORKSPACE/AvatarStarMobile.ipa"
 
@@ -90,12 +91,6 @@ jobs:
             gh release upload v1.4.0-ipa "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" --clobber
           else
             gh release create v1.4.0-ipa "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" \
-              --title "AvatarStar Mobile iOS (.IPA) v1.4.0" \
-              --notes "AvatarStar Mobile Unity iOS ARM64 IPA (Joystick Move, Shoot/ADS, 3-Weapon Switch, 3 Skills). Install via Sideloadly, AltStore, SideStore, TrollStore, ESign, or Feather."
+              --title "AvatarStar VN Mobile iOS (.IPA) v1.4.0 - 100% Full Original Data" \
+              --notes "AvatarStar VN Mobile Unity iOS ARM64 IPA (100% Full 20,196 Original PDE Assets, 16 3D Maps, 5 Game Modes, 4 Occupations, 1,200+ Shop Items, 250+ Weapons, 3D Wings & Pets, Safe-Area Mobile UI)."
           fi
-
-      - name: Upload Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: AvatarStarMobile-IPA
-          path: AvatarStarMobile.ipa
