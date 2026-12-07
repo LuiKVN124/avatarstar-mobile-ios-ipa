@@ -24,7 +24,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p "$RUNNER_TEMP/xcode_src"
-          gh release download v1.7.0-xcode-src -p "AvatarStarMobile_iOS_Xcode.zip" -D "$RUNNER_TEMP"
+          gh release download v1.8.0-xcode-src -p "AvatarStarMobile_iOS_Xcode.zip" -D "$RUNNER_TEMP"
           python3 - "$RUNNER_TEMP/AvatarStarMobile_iOS_Xcode.zip" "$RUNNER_TEMP/xcode_src" <<'PYEOF'
           import os, shutil, sys, zipfile
           src, dst = sys.argv[1], sys.argv[2]
@@ -102,14 +102,14 @@ jobs:
           ls -lh "$GITHUB_WORKSPACE/AvatarStarMobile.ipa"
           shasum -a 256 "$GITHUB_WORKSPACE/AvatarStarMobile.ipa"
 
-      - name: Publish AvatarStarMobile.ipa to GitHub Release (v1.7.0-ipa)
+      - name: Publish AvatarStarMobile.ipa to GitHub Release (v1.8.0-ipa)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v1.7.0-ipa >/dev/null 2>&1; then
-            gh release upload v1.7.0-ipa "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" --clobber
+          if gh release view v1.8.0-ipa >/dev/null 2>&1; then
+            gh release upload v1.8.0-ipa "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" --clobber
           else
-            gh release create v1.7.0-ipa "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" \
-              --title "AvatarStar VN Mobile iOS Slim (.IPA) v1.7.0 - Luxury UI & Complete Original PDE Systems" \
-              --notes "AvatarStar VN Mobile iOS ARM64 Slim IPA v1.7.0 (Luxury touch UI, 61 FSB5 MP3 clips, 39 validated map spawns & official mode targets, +10/+16/+20 3D weapon VFX, 20 working class skills + translucent cloak + persistent 3D FX, 14-tier rank & 4-cat leaderboard 3D inspect, 15-cat Avatar DIY, 3D wings/rings/badges)."
+            gh release create v1.8.0-ipa "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" \
+              --title "AvatarStar VN Mobile iOS Slim (.IPA) v1.8.0 - Luxury UI & Complete Original PDE Systems" \
+              --notes "AvatarStar VN Mobile iOS ARM64 Slim IPA v1.8.0 (Luxury touch UI, 61 FSB5 MP3 clips, 39 validated map spawns & official mode targets, +10/+16/+20 3D weapon VFX, 20 working class skills + translucent cloak + persistent 3D FX, 14-tier rank & 4-cat leaderboard 3D inspect, 15-cat Avatar DIY, 3D wings/rings/badges)."
           fi
