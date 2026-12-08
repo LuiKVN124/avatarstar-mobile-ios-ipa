@@ -24,8 +24,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p "$RUNNER_TEMP/xcode_src"
-          gh release download v1.9.0-xcode-src -p "AvatarStarMobile_iOS_Xcode.zip" -D "$RUNNER_TEMP"
-          python3 - "$RUNNER_TEMP/AvatarStarMobile_iOS_Xcode.zip" "$RUNNER_TEMP/xcode_src" <<'PYEOF'
+          gh release download v2.0.0-xcode-src -p "AvatarStar_iOS_Xcode_v20.zip" -D "$RUNNER_TEMP"
+          python3 - "$RUNNER_TEMP/AvatarStar_iOS_Xcode_v20.zip" "$RUNNER_TEMP/xcode_src" <<'PYEOF'
           import os, shutil, sys, zipfile
           src, dst = sys.argv[1], sys.argv[2]
           with zipfile.ZipFile(src) as z:
@@ -40,7 +40,7 @@ jobs:
                   with z.open(m) as fi, open(out, 'wb') as fo:
                       shutil.copyfileobj(fi, fo)
           PYEOF
-          rm -f "$RUNNER_TEMP/AvatarStarMobile_iOS_Xcode.zip"
+          rm -f "$RUNNER_TEMP/AvatarStar_iOS_Xcode_v20.zip"
 
       - name: Compile Unity iOS ARM64 App via Xcode
         run: |
@@ -102,14 +102,14 @@ jobs:
           ls -lh "$GITHUB_WORKSPACE/AvatarStarMobile.ipa"
           shasum -a 256 "$GITHUB_WORKSPACE/AvatarStarMobile.ipa"
 
-      - name: Publish AvatarStarMobile.ipa to GitHub Release (v1.9.0-ipa)
+      - name: Publish AvatarStarMobile.ipa to GitHub Release (v2.0.0-ipa)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v1.9.0-ipa >/dev/null 2>&1; then
-            gh release upload v1.9.0-ipa "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" --clobber
+          if gh release view v2.0.0-ipa >/dev/null 2>&1; then
+            gh release upload v2.0.0-ipa "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" --clobber
           else
-            gh release create v1.9.0-ipa "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" \
-              --title "AvatarStar VN Mobile iOS Slim (.IPA) v1.9.0 - Smooth Movement, Sleek FPS HUD, Custom Forge & 4 Bot Skills" \
-              --notes "AvatarStar VN Mobile iOS ARM64 Slim IPA v1.9.0 (Smooth movement & zero stair jitter, scenic original map previews, custom Enhancement Forge +10/+16/+20 VFX, synchronized weapon slot highlight, sleek circular FPS HUD controls & 4 circular skill medallions, 4-class Bot Skill AI)."
+            gh release create v2.0.0-ipa "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" \
+              --title "AvatarStar VN Mobile iOS Slim (.IPA) v2.0.0 - 4-Class DIY, Dynamic AI Backdrops, Novice Tutorial, Wing Flight & 20 PDE Skills" \
+              --notes "AvatarStar VN Mobile iOS ARM64 Slim IPA v2.0.0 (Smooth movement & zero stair jitter, scenic original map previews, custom Enhancement Forge +10/+16/+20 VFX, synchronized weapon slot highlight, sleek circular FPS HUD controls & 4 circular skill medallions, 4-class Bot Skill AI)."
           fi
