@@ -7,6 +7,18 @@ on:
         description: 'GitHub macOS runner label'
         required: false
         default: 'macos-latest'
+      release_tag:
+        description: 'Source Xcode ZIP release tag'
+        required: false
+        default: 'v3.1.0-xcode'
+      zip_name:
+        description: 'Source Xcode ZIP filename'
+        required: false
+        default: 'AvatarStar_iOS_Xcode_v31.zip'
+      out_tag:
+        description: 'Output IPA release tag'
+        required: false
+        default: 'v3.1.0-ipa'
 
 permissions:
   contents: write
@@ -24,8 +36,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p "$RUNNER_TEMP/xcode_src"
-          gh release download v3.0.0-xcode-src -p "AvatarStar_iOS_Xcode_v30.zip" -D "$RUNNER_TEMP"
-          python3 - "$RUNNER_TEMP/AvatarStar_iOS_Xcode_v30.zip" "$RUNNER_TEMP/xcode_src" <<'PYEOF'
+          SRC_TAG="${{ inputs.release_tag || 'v3.1.0-xcode' }}"
+          ZIP_FILE="${{ inputs.zip_name || 'AvatarStar_iOS_Xcode_v31.zip' }}"
+          gh release download "$SRC_TAG" -p "$ZIP_FILE" -D "$RUNNER_TEMP"
+          python3 - "$RUNNER_TEMP/$ZIP_FILE" "$RUNNER_TEMP/xcode_src" <<'PYEOF'
           import os, shutil, sys, zipfile
           src, dst = sys.argv[1], sys.argv[2]
           with zipfile.ZipFile(src) as z:
@@ -40,7 +54,7 @@ jobs:
                   with z.open(m) as fi, open(out, 'wb') as fo:
                       shutil.copyfileobj(fi, fo)
           PYEOF
-          rm -f "$RUNNER_TEMP/AvatarStar_iOS_Xcode_v30.zip"
+          rm -f "$RUNNER_TEMP/$ZIP_FILE"
 
       - name: Compile Unity iOS ARM64 App via Xcode
         run: |
@@ -102,14 +116,15 @@ jobs:
           ls -lh "$GITHUB_WORKSPACE/AvatarStarMobile.ipa"
           shasum -a 256 "$GITHUB_WORKSPACE/AvatarStarMobile.ipa"
 
-      - name: Publish AvatarStarMobile.ipa to GitHub Release (v3.0.0-ipa)
+      - name: Publish AvatarStarMobile.ipa to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v3.0.0-ipa >/dev/null 2>&1; then
-            gh release upload v3.0.0-ipa "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" --clobber
+          OUT_TAG="${{ inputs.out_tag || 'v3.1.0-ipa' }}"
+          if gh release view "$OUT_TAG" >/dev/null 2>&1; then
+            gh release upload "$OUT_TAG" "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" --clobber
           else
-            gh release create v3.0.0-ipa "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" \
-              --title "AvatarStar VN Mobile iOS Slim (.IPA) v3.0.0 - 40-Map Ground Spawns, Authentic Animations, Centered Podium, PC Preview & Dark Luxury Glass UI" \
-              --notes "AvatarStar VN Mobile iOS ARM64 Slim IPA v3.0.0 (Build 30)."
+            gh release create "$OUT_TAG" "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" \
+              --title "AvatarStar VN Mobile iOS Slim (.IPA) v3.1.0 - Liquid Glass UI, PC Q/E/F Skills, Centered Throne, Song Am & Hyper-Realistic Day/Night Sky" \
+              --notes "AvatarStar VN Mobile iOS ARM64 Slim IPA v3.1.0 (Build 31)."
           fi
