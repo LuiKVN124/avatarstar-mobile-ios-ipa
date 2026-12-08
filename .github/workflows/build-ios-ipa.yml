@@ -24,8 +24,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p "$RUNNER_TEMP/xcode_src"
-          gh release download v2.7.0-xcode-src -p "AvatarStar_iOS_Xcode_v27.zip" -D "$RUNNER_TEMP"
-          python3 - "$RUNNER_TEMP/AvatarStar_iOS_Xcode_v27.zip" "$RUNNER_TEMP/xcode_src" <<'PYEOF'
+          gh release download v2.8.0-xcode-src -p "AvatarStar_iOS_Xcode_v28.zip" -D "$RUNNER_TEMP"
+          python3 - "$RUNNER_TEMP/AvatarStar_iOS_Xcode_v28.zip" "$RUNNER_TEMP/xcode_src" <<'PYEOF'
           import os, shutil, sys, zipfile
           src, dst = sys.argv[1], sys.argv[2]
           with zipfile.ZipFile(src) as z:
@@ -40,7 +40,7 @@ jobs:
                   with z.open(m) as fi, open(out, 'wb') as fo:
                       shutil.copyfileobj(fi, fo)
           PYEOF
-          rm -f "$RUNNER_TEMP/AvatarStar_iOS_Xcode_v27.zip"
+          rm -f "$RUNNER_TEMP/AvatarStar_iOS_Xcode_v28.zip"
 
       - name: Compile Unity iOS ARM64 App via Xcode
         run: |
@@ -102,14 +102,14 @@ jobs:
           ls -lh "$GITHUB_WORKSPACE/AvatarStarMobile.ipa"
           shasum -a 256 "$GITHUB_WORKSPACE/AvatarStarMobile.ipa"
 
-      - name: Publish AvatarStarMobile.ipa to GitHub Release (v2.7.0-ipa)
+      - name: Publish AvatarStarMobile.ipa to GitHub Release (v2.8.0-ipa)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v2.7.0-ipa >/dev/null 2>&1; then
-            gh release upload v2.7.0-ipa "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" --clobber
+          if gh release view v2.8.0-ipa >/dev/null 2>&1; then
+            gh release upload v2.8.0-ipa "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" --clobber
           else
-            gh release create v2.7.0-ipa "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" \
-              --title "AvatarStar VN Mobile iOS Slim (.IPA) v2.7.0 - AI Backdrop, Balanced 0.68x Throne, Bow/Crossbow VFX & 40 Maps" \
-              --notes "AvatarStar VN Mobile iOS ARM64 Slim IPA v2.7.0 (Build 27): Animated AI Chibi backdrop enabled on iOS Slim IPA, proportional 0.68x Rank Throne with step-down hold-weapon on click, Bow/Crossbow embedded arrows & explosion VFX, richer +10/+16/+20 glow tiers, Drag-and-Drop 3-slot Depot preventing duplicate equip, BXH 3D inspect with fixed +20 leak, and validated spawns/bounds across all 40 maps."
+            gh release create v2.8.0-ipa "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" \
+              --title "AvatarStar VN Mobile iOS Slim (.IPA) v2.8.0 - AI UI, Centered Throne, Timed Bow & Destructibles" \
+              --notes "AvatarStar VN Mobile iOS ARM64 Slim IPA v2.8.0 (Build 28)."
           fi
