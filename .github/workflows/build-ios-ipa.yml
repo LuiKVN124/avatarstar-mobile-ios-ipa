@@ -28,6 +28,14 @@ on:
         type: boolean
         required: false
         default: true
+      min_ios_version:
+        description: 'Minimum iOS deployment target (Apple App Store Connect requires >= 15.0)'
+        required: false
+        default: '15.0'
+      min_sdk_major:
+        description: 'Minimum iOS SDK major version (Apple App Store Connect requires >= 26)'
+        required: false
+        default: '26'
 
 permissions:
   contents: write
@@ -37,6 +45,47 @@ jobs:
     runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 55
     steps:
+      - name: Select Xcode with iOS SDK >= ${{ inputs.min_sdk_major || '26' }}
+        env:
+          MIN_SDK_MAJOR: ${{ inputs.min_sdk_major || '26' }}
+        run: |
+          set -euo pipefail
+          echo "=== Installed Xcode bundles on $(sw_vers -productName) $(sw_vers -productVersion) ==="
+          ls -d /Applications/Xcode*.app || true
+          BEST_XCODE=""
+          BEST_SCORE=0
+          for app in /Applications/Xcode*.app; do
+            [ -d "$app" ] || continue
+            SDK_DIR="$app/Contents/Developer/Platforms/iPhoneOS.platform/SDKs"
+            SDK_VER=""
+            for sdk in "$SDK_DIR"/iPhoneOS[0-9]*.sdk; do
+              [ -d "$sdk" ] || continue
+              BASE=$(basename "$sdk" .sdk)
+              VER="${BASE#iPhoneOS}"
+              if [ -n "$VER" ]; then SDK_VER="$VER"; fi
+            done
+            echo "  $app -> iPhoneOS SDK: ${SDK_VER:-unknown}"
+            if [ -n "$SDK_VER" ]; then
+              MAJ="${SDK_VER%%.*}"
+              MIN="${SDK_VER#*.}"
+              [ "$MIN" = "$SDK_VER" ] && MIN=0
+              MIN="${MIN%%.*}"
+              SCORE=$((MAJ * 100 + MIN))
+              if [ "$MAJ" -ge "$MIN_SDK_MAJOR" ] && [ "$SCORE" -gt "$BEST_SCORE" ]; then
+                BEST_SCORE="$SCORE"
+                BEST_XCODE="$app"
+              fi
+            fi
+          done
+          if [ -z "$BEST_XCODE" ]; then
+            echo "::error::No Xcode with iOS SDK >= ${MIN_SDK_MAJOR} found on this runner! Use runner=macos-26 or macos-latest."
+            exit 1
+          fi
+          echo "Selecting Xcode: $BEST_XCODE (score=$BEST_SCORE)"
+          sudo xcode-select -s "$BEST_XCODE/Contents/Developer"
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -75,45 +124,58 @@ jobs:
           PYEOF
           rm -f "$ZIP_PATH"
 
-      - name: Enforce Clean Dark iOS LaunchScreen (#1F1F20 — Straight to Unity Logo)
-        if: ${{ inputs.clean_dark_launch_screen }}
+      - name: Enforce Clean Dark LaunchScreen (#1F1F20) & iOS ${{ inputs.min_ios_version || '15.0' }}+ Target
+        env:
+          CLEAN_LAUNCH: ${{ inputs.clean_dark_launch_screen }}
+          MIN_IOS: ${{ inputs.min_ios_version || '15.0' }}
         run: |
           set -euo pipefail
           PROJ_PATH=$(find "$RUNNER_TEMP/xcode_src" -maxdepth 3 -name "Unity-iPhone.xcodeproj" | head -n 1)
           WORK_DIR=$(dirname "$PROJ_PATH")
-          python3 - "$WORK_DIR" <<'PYEOF'
+          python3 - "$WORK_DIR" "$CLEAN_LAUNCH" "$MIN_IOS" <<'PYEOF'
           import os, re, struct, sys, zlib
 
-          work_dir = sys.argv[1]
+          work_dir, clean_launch, min_ios = sys.argv[1], sys.argv[2].lower() == "true", sys.argv[3]
 
-          def make_solid_png(r, g, b, a=255):
-              def chunk(tag, data):
-                  return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
-              ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)
-              raw = bytes([0, r, g, b, a])
-              idat = zlib.compress(raw, 9)
-              return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
+          if clean_launch:
+              def make_solid_png(r, g, b, a=255):
+                  def chunk(tag, data):
+                      return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+                  ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)
+                  raw = bytes([0, r, g, b, a])
+                  idat = zlib.compress(raw, 9)
+                  return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
 
-          dark_png = make_solid_png(0x1F, 0x1F, 0x20, 0xFF)
-          for fname in ("LaunchScreen-iPhonePortrait.png", "LaunchScreen-iPhoneLandscape.png", "LaunchScreen-iPad.png"):
-              p = os.path.join(work_dir, fname)
-              if os.path.exists(p):
-                  with open(p, "wb") as f:
-                      f.write(dark_png)
-                  print(f"Replaced {fname} with solid #1F1F20 PNG ({len(dark_png)} bytes)")
+              dark_png = make_solid_png(0x1F, 0x1F, 0x20, 0xFF)
+              for fname in ("LaunchScreen-iPhonePortrait.png", "LaunchScreen-iPhoneLandscape.png", "LaunchScreen-iPad.png"):
+                  p = os.path.join(work_dir, fname)
+                  if os.path.exists(p):
+                      with open(p, "wb") as f:
+                          f.write(dark_png)
+                      print(f"Replaced {fname} with solid #1F1F20 PNG ({len(dark_png)} bytes)")
 
-          dark_color_tag = '<color key="backgroundColor" red="0.12156863" green="0.12156863" blue="0.1254902" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>'
-          for sb in ("LaunchScreen-iPhone.storyboard", "LaunchScreen-iPad.storyboard"):
-              p = os.path.join(work_dir, sb)
-              if os.path.exists(p):
-                  txt = open(p, "r", encoding="utf-8").read()
-                  new_txt, n = re.subn(r'<color key="backgroundColor"[^>]*/>', dark_color_tag, txt)
-                  if n > 0:
-                      open(p, "w", encoding="utf-8").write(new_txt)
-                      print(f"Patched {sb} backgroundColor -> #1F1F20 ({n} replacements)")
+              dark_color_tag = '<color key="backgroundColor" red="0.12156863" green="0.12156863" blue="0.1254902" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>'
+              for sb in ("LaunchScreen-iPhone.storyboard", "LaunchScreen-iPad.storyboard"):
+                  p = os.path.join(work_dir, sb)
+                  if os.path.exists(p):
+                      txt = open(p, "r", encoding="utf-8").read()
+                      new_txt, n = re.subn(r'<color key="backgroundColor"[^>]*/>', dark_color_tag, txt)
+                      if n > 0:
+                          open(p, "w", encoding="utf-8").write(new_txt)
+                          print(f"Patched {sb} backgroundColor -> #1F1F20 ({n} replacements)")
+
+          pbx = os.path.join(work_dir, "Unity-iPhone.xcodeproj", "project.pbxproj")
+          if os.path.exists(pbx):
+              txt = open(pbx, "r", encoding="utf-8").read()
+              new_txt, n = re.subn(r'IPHONEOS_DEPLOYMENT_TARGET\s*=\s*[0-9.]+;', f'IPHONEOS_DEPLOYMENT_TARGET = {min_ios};', txt)
+              if n > 0:
+                  open(pbx, "w", encoding="utf-8").write(new_txt)
+                  print(f"Patched project.pbxproj IPHONEOS_DEPLOYMENT_TARGET -> {min_ios} ({n} occurrences)")
           PYEOF
 
       - name: Compile Unity iOS ARM64 App via Xcode
+        env:
+          MIN_IOS: ${{ inputs.min_ios_version || '15.0' }}
         run: |
           PROJ_PATH=$(find "$RUNNER_TEMP/xcode_src" -maxdepth 3 -name "Unity-iPhone.xcodeproj" | head -n 1)
           if [ -z "$PROJ_PATH" ]; then
@@ -122,7 +184,7 @@ jobs:
             exit 1
           fi
           WORK_DIR=$(dirname "$PROJ_PATH")
-          echo "Building Xcode project in: $WORK_DIR"
+          echo "Building Xcode project in: $WORK_DIR (IPHONEOS_DEPLOYMENT_TARGET=$MIN_IOS)"
           cd "$WORK_DIR"
 
           find . -maxdepth 3 -name "*.sh" -exec sed -i '' 's/\r$//' {} + || true
@@ -138,6 +200,7 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            IPHONEOS_DEPLOYMENT_TARGET="$MIN_IOS" \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
@@ -148,14 +211,35 @@ jobs:
             DEBUG_INFORMATION_FORMAT="dwarf" \
             build
 
-      - name: Ad-Hoc Sign & Package AvatarStarMobile.ipa
+      - name: Verify SDK/Target & Ad-Hoc Sign & Package AvatarStarMobile.ipa
+        env:
+          MIN_IOS: ${{ inputs.min_ios_version || '15.0' }}
+          MIN_SDK_MAJOR: ${{ inputs.min_sdk_major || '26' }}
         run: |
+          set -euo pipefail
           APP_PATH=$(find "$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos" -maxdepth 1 -name "*.app" | head -n 1)
           if [ -z "$APP_PATH" ]; then
             echo "ERROR: Built .app bundle not found!"
             find "$RUNNER_TEMP/DerivedData" -maxdepth 4
             exit 1
           fi
+          echo "Verifying .app Info.plist: $APP_PATH/Info.plist"
+          python3 - "$APP_PATH/Info.plist" "$MIN_IOS" "$MIN_SDK_MAJOR" <<'PYEOF'
+          import plistlib, sys
+          pl = plistlib.loads(open(sys.argv[1], "rb").read())
+          min_ios_req = tuple(int(x) for x in sys.argv[2].split("."))
+          min_sdk_req = int(sys.argv[3])
+          for k in ("CFBundleShortVersionString", "CFBundleVersion", "MinimumOSVersion", "DTPlatformVersion", "DTSDKName", "DTXcode"):
+              print(f"  {k}: {pl.get(k)}")
+          min_os = str(pl.get("MinimumOSVersion", "0.0"))
+          min_os_t = tuple(int(x) for x in min_os.split(".")[:2])
+          assert min_os_t >= min_ios_req[:2], f"MinimumOSVersion too low: {min_os} < {sys.argv[2]}"
+          dt_ver = str(pl.get("DTPlatformVersion", "0"))
+          dt_maj = int(dt_ver.split(".")[0])
+          assert dt_maj >= min_sdk_req, f"DTPlatformVersion SDK too low: {dt_ver} < {min_sdk_req}"
+          print(f"✓ Verified App Store Connect compliance: iOS SDK {dt_ver} (>= {min_sdk_req}) & MinimumOSVersion {min_os} (>= {sys.argv[2]})")
+          PYEOF
+
           echo "Packaging .app bundle: $APP_PATH"
           rm -rf "$RUNNER_TEMP/xcode_src"
 
