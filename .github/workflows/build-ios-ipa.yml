@@ -36,6 +36,15 @@ on:
         description: 'Minimum iOS SDK major version (Apple App Store Connect requires >= 26)'
         required: false
         default: '26'
+      bundle_version:
+        description: 'Optional CFBundleVersion override (e.g. 150 for a fresh TestFlight upload)'
+        required: false
+        default: ''
+      enable_native_gyro:
+        description: 'Enable native iOS CoreMotion 120Hz Gyroscope (RegisterFeatures.cpp + iPhone_Sensors.mm + Info.plist)'
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: write
@@ -135,18 +144,24 @@ jobs:
           PYEOF
           rm -f "$ZIP_PATH"
 
-      - name: Enforce Clean Dark LaunchScreen (#1F1F20) & iOS ${{ inputs.min_ios_version || '15.0' }}+ Target
+      - name: Enforce Clean Dark LaunchScreen, iOS ${{ inputs.min_ios_version || '15.0' }}+ Target & Native 120Hz Gyroscope
         env:
           CLEAN_LAUNCH: ${{ inputs.clean_dark_launch_screen }}
           MIN_IOS: ${{ inputs.min_ios_version || '15.0' }}
+          BUNDLE_VER: ${{ inputs.bundle_version }}
+          ENABLE_GYRO: ${{ inputs.enable_native_gyro }}
         run: |
           set -euo pipefail
           PROJ_PATH=$(find "$RUNNER_TEMP/xcode_src" -maxdepth 3 -name "Unity-iPhone.xcodeproj" | head -n 1)
           WORK_DIR=$(dirname "$PROJ_PATH")
-          python3 - "$WORK_DIR" "$CLEAN_LAUNCH" "$MIN_IOS" <<'PYEOF'
-          import os, re, struct, sys, zlib
+          python3 - "$WORK_DIR" "$CLEAN_LAUNCH" "$MIN_IOS" "$BUNDLE_VER" "$ENABLE_GYRO" <<'PYEOF'
+          import os, plistlib, re, struct, sys, zlib
 
-          work_dir, clean_launch, min_ios = sys.argv[1], sys.argv[2].lower() == "true", sys.argv[3]
+          work_dir = sys.argv[1]
+          clean_launch = sys.argv[2].lower() == "true"
+          min_ios = sys.argv[3]
+          bundle_ver = sys.argv[4].strip()
+          enable_gyro = sys.argv[5].lower() == "true"
 
           if clean_launch:
               def make_solid_png(r, g, b, a=255):
@@ -174,6 +189,52 @@ jobs:
                       if n > 0:
                           open(p, "w", encoding="utf-8").write(new_txt)
                           print(f"Patched {sb} backgroundColor -> #1F1F20 ({n} replacements)")
+
+          if enable_gyro:
+              reg_path = os.path.join(work_dir, "Libraries", "RegisterFeatures.cpp")
+              assert os.path.exists(reg_path), f"Missing {reg_path}"
+              reg_txt = open(reg_path, "r", encoding="utf-8").read()
+              new_reg = reg_txt.replace("UnityEnableGyroscope(false)", "UnityEnableGyroscope(true)")
+              assert "UnityEnableGyroscope(true)" in new_reg, f"Unexpected RegisterFeatures.cpp:\n{reg_txt}"
+              open(reg_path, "w", encoding="utf-8").write(new_reg)
+              print("Patched Libraries/RegisterFeatures.cpp -> UnityEnableGyroscope(true)")
+
+              sens_path = os.path.join(work_dir, "Classes", "iPhone_Sensors.mm")
+              assert os.path.exists(sens_path), f"Missing {sens_path}"
+              sens_txt = open(sens_path, "r", encoding="utf-8").read()
+              sens_new = sens_txt
+              sens_new = sens_new.replace(
+                  "static const float _MinUpdateInterval = 1.0f / 60.0f;",
+                  "static const float _MinUpdateInterval = 1.0f / 120.0f;"
+              )
+              sens_new = sens_new.replace(
+                  "const int frequency = UnityGetAccelerometerFrequency();",
+                  "const int frequency = UnityGetAccelerometerFrequency() > 0 ? UnityGetAccelerometerFrequency() : 60;"
+              )
+              sens_new = re.sub(
+                  r"static\s+float\s+sUserUpdateInterval\s*=\s*[^;]+;",
+                  "static float sUserUpdateInterval = 1.0f / 120.0f;",
+                  sens_new
+              )
+              assert sens_new != sens_txt, "Expected iPhone_Sensors.mm patches to apply!"
+              open(sens_path, "w", encoding="utf-8").write(sens_new)
+              print("Patched Classes/iPhone_Sensors.mm -> 120Hz Gyroscope & 60Hz Accelerometer fallback")
+
+          info_plist = os.path.join(work_dir, "Info.plist")
+          if os.path.exists(info_plist):
+              pl = plistlib.loads(open(info_plist, "rb").read())
+              changed = False
+              if enable_gyro and "NSMotionUsageDescription" not in pl:
+                  pl["NSMotionUsageDescription"] = "AvatarStar VN sử dụng cảm biến con quay hồi chuyển (Gyroscope) để xoay tâm ngắm mượt chuẩn PUBG."
+                  changed = True
+                  print("Injected NSMotionUsageDescription into Info.plist")
+              if bundle_ver:
+                  pl["CFBundleVersion"] = bundle_ver
+                  changed = True
+                  print(f"Updated Info.plist CFBundleVersion -> {bundle_ver}")
+              if changed:
+                  with open(info_plist, "wb") as f:
+                      plistlib.dump(pl, f)
 
           pbx = os.path.join(work_dir, "Unity-iPhone.xcodeproj", "project.pbxproj")
           if os.path.exists(pbx):
@@ -222,10 +283,11 @@ jobs:
             DEBUG_INFORMATION_FORMAT="dwarf" \
             build
 
-      - name: Verify SDK/Target & Ad-Hoc Sign & Package AvatarStarMobile.ipa
+      - name: Verify SDK/Target, Native CoreMotion Gyro & Ad-Hoc Sign AvatarStarMobile.ipa
         env:
           MIN_IOS: ${{ inputs.min_ios_version || '15.0' }}
           MIN_SDK_MAJOR: ${{ inputs.min_sdk_major || '26' }}
+          ENABLE_GYRO: ${{ inputs.enable_native_gyro }}
         run: |
           set -euo pipefail
           APP_PATH=$(find "$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos" -maxdepth 1 -name "*.app" | head -n 1)
@@ -234,13 +296,17 @@ jobs:
             find "$RUNNER_TEMP/DerivedData" -maxdepth 4
             exit 1
           fi
-          echo "Verifying .app Info.plist: $APP_PATH/Info.plist"
-          python3 - "$APP_PATH/Info.plist" "$MIN_IOS" "$MIN_SDK_MAJOR" <<'PYEOF'
-          import plistlib, sys
-          pl = plistlib.loads(open(sys.argv[1], "rb").read())
+          echo "Verifying .app Info.plist & UnityFramework ARM64 Gyro: $APP_PATH"
+          python3 - "$APP_PATH" "$MIN_IOS" "$MIN_SDK_MAJOR" "$ENABLE_GYRO" <<'PYEOF'
+          import os, plistlib, struct, sys
+
+          app_path = sys.argv[1]
           min_ios_req = tuple(int(x) for x in sys.argv[2].split("."))
           min_sdk_req = int(sys.argv[3])
-          for k in ("CFBundleShortVersionString", "CFBundleVersion", "MinimumOSVersion", "DTPlatformVersion", "DTSDKName", "DTXcode"):
+          verify_gyro = sys.argv[4].lower() == "true"
+
+          pl = plistlib.loads(open(os.path.join(app_path, "Info.plist"), "rb").read())
+          for k in ("CFBundleShortVersionString", "CFBundleVersion", "MinimumOSVersion", "DTPlatformVersion", "DTSDKName", "DTXcode", "NSMotionUsageDescription"):
               print(f"  {k}: {pl.get(k)}")
           min_os = str(pl.get("MinimumOSVersion", "0.0"))
           min_os_t = tuple(int(x) for x in min_os.split(".")[:2])
@@ -249,6 +315,57 @@ jobs:
           dt_maj = int(dt_ver.split(".")[0])
           assert dt_maj >= min_sdk_req, f"DTPlatformVersion SDK too low: {dt_ver} < {min_sdk_req}"
           print(f"✓ Verified App Store Connect compliance: iOS SDK {dt_ver} (>= {min_sdk_req}) & MinimumOSVersion {min_os} (>= {sys.argv[2]})")
+
+          if verify_gyro:
+              uf_path = os.path.join(app_path, "Frameworks", "UnityFramework.framework", "UnityFramework")
+              assert os.path.exists(uf_path), f"Missing {uf_path}"
+              data = open(uf_path, "rb").read()
+              ncmds = struct.unpack_from("<I", data, 16)[0]
+              off = 32
+              symoff = nsyms = stroff = strsize = 0
+              text_vm = text_foff = 0
+              for _ in range(ncmds):
+                  cmd, cmdsize = struct.unpack_from("<II", data, off)
+                  if cmd == 0x2:
+                      symoff, nsyms, stroff, strsize = struct.unpack_from("<IIII", data, off + 8)
+                  elif cmd == 0x19 and data[off+8:off+24].rstrip(b'\0') == b"__TEXT":
+                      nsects = struct.unpack_from("<I", data, off + 64)[0]
+                      s_off = off + 72
+                      for _ in range(nsects):
+                          if data[s_off:s_off+16].rstrip(b'\0') == b"__text":
+                              text_vm, _, text_foff = struct.unpack_from("<QQI", data, s_off + 32)
+                          s_off += 80
+                  off += cmdsize
+
+              reg_addr = gyro_addr = 0
+              for i in range(nsyms):
+                  n_strx, _, _, _, n_value = struct.unpack_from("<IBBHQ", data, symoff + i * 16)
+                  if n_strx == 0 or n_strx >= strsize: continue
+                  end = data.find(b'\0', stroff + n_strx)
+                  nm = data[stroff + n_strx:end]
+                  if nm == b"__Z16RegisterFeaturesv":
+                      reg_addr = n_value
+                  elif nm == b"_UnityEnableGyroscope":
+                      gyro_addr = n_value
+              assert reg_addr and gyro_addr, f"Missing symbols: reg={hex(reg_addr)} gyro={hex(gyro_addr)}"
+
+              foff = text_foff + (reg_addr - text_vm)
+              found_enable_true = False
+              prev_insn = 0
+              for delta in range(0, 64, 4):
+                  pc = reg_addr + delta
+                  insn = struct.unpack_from("<I", data, foff + delta)[0]
+                  if (insn >> 26) == 0x25:
+                      imm = insn & 0x03ffffff
+                      if imm & 0x02000000: imm -= 0x04000000
+                      if pc + (imm << 2) == gyro_addr:
+                          print(f"  RegisterFeatures @ {hex(pc)}: prev_insn={hex(prev_insn)} -> BL _UnityEnableGyroscope")
+                          assert prev_insn in (0x52800020, 0x320003e0), f"FATAL: UnityEnableGyroscope NOT called with #1 (prev_insn={hex(prev_insn)})!"
+                          found_enable_true = True
+                          break
+                  prev_insn = insn
+              assert found_enable_true, "FATAL: Did not find BL _UnityEnableGyroscope(true) inside RegisterFeatures!"
+              print("✓ Verified ARM64 UnityFramework machine code: RegisterFeatures() calls UnityEnableGyroscope(true)!")
           PYEOF
 
           echo "Packaging .app bundle: $APP_PATH"
