@@ -19,6 +19,15 @@ on:
         description: 'Output IPA release tag'
         required: false
         default: 'v3.1.0-ipa'
+      xcode_url:
+        description: 'Optional direct URL to exported Unity iOS Xcode ZIP (overrides release_tag/zip_name)'
+        required: false
+        default: ''
+      clean_dark_launch_screen:
+        description: 'Ensure iOS LaunchScreen uses clean solid dark #1F1F20 (straight to Unity logo, no lobby image or white flash)'
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: write
@@ -34,12 +43,22 @@ jobs:
       - name: Download Exported Unity iOS Xcode Project
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          XCODE_URL: ${{ inputs.xcode_url }}
         run: |
+          set -euo pipefail
           mkdir -p "$RUNNER_TEMP/xcode_src"
-          SRC_TAG="${{ inputs.release_tag || 'v3.1.0-xcode' }}"
-          ZIP_FILE="${{ inputs.zip_name || 'AvatarStar_iOS_Xcode_v31.zip' }}"
-          gh release download "$SRC_TAG" -p "$ZIP_FILE" -D "$RUNNER_TEMP"
-          python3 - "$RUNNER_TEMP/$ZIP_FILE" "$RUNNER_TEMP/xcode_src" <<'PYEOF'
+          if [ -n "$XCODE_URL" ]; then
+            ZIP_PATH="$RUNNER_TEMP/exported_ios_xcode.zip"
+            echo "Downloading Xcode ZIP from direct URL..."
+            curl -fSL --retry 3 -A "curl/8.5.0" "$XCODE_URL" -o "$ZIP_PATH"
+          else
+            SRC_TAG="${{ inputs.release_tag || 'v3.1.0-xcode' }}"
+            ZIP_FILE="${{ inputs.zip_name || 'AvatarStar_iOS_Xcode_v31.zip' }}"
+            gh release download "$SRC_TAG" -p "$ZIP_FILE" -D "$RUNNER_TEMP"
+            ZIP_PATH="$RUNNER_TEMP/$ZIP_FILE"
+          fi
+          ls -lh "$ZIP_PATH"
+          python3 - "$ZIP_PATH" "$RUNNER_TEMP/xcode_src" <<'PYEOF'
           import os, shutil, sys, zipfile
           src, dst = sys.argv[1], sys.argv[2]
           with zipfile.ZipFile(src) as z:
@@ -54,7 +73,45 @@ jobs:
                   with z.open(m) as fi, open(out, 'wb') as fo:
                       shutil.copyfileobj(fi, fo)
           PYEOF
-          rm -f "$RUNNER_TEMP/$ZIP_FILE"
+          rm -f "$ZIP_PATH"
+
+      - name: Enforce Clean Dark iOS LaunchScreen (#1F1F20 — Straight to Unity Logo)
+        if: ${{ inputs.clean_dark_launch_screen }}
+        run: |
+          set -euo pipefail
+          PROJ_PATH=$(find "$RUNNER_TEMP/xcode_src" -maxdepth 3 -name "Unity-iPhone.xcodeproj" | head -n 1)
+          WORK_DIR=$(dirname "$PROJ_PATH")
+          python3 - "$WORK_DIR" <<'PYEOF'
+          import os, re, struct, sys, zlib
+
+          work_dir = sys.argv[1]
+
+          def make_solid_png(r, g, b, a=255):
+              def chunk(tag, data):
+                  return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+              ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)
+              raw = bytes([0, r, g, b, a])
+              idat = zlib.compress(raw, 9)
+              return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
+
+          dark_png = make_solid_png(0x1F, 0x1F, 0x20, 0xFF)
+          for fname in ("LaunchScreen-iPhonePortrait.png", "LaunchScreen-iPhoneLandscape.png", "LaunchScreen-iPad.png"):
+              p = os.path.join(work_dir, fname)
+              if os.path.exists(p):
+                  with open(p, "wb") as f:
+                      f.write(dark_png)
+                  print(f"Replaced {fname} with solid #1F1F20 PNG ({len(dark_png)} bytes)")
+
+          dark_color_tag = '<color key="backgroundColor" red="0.12156863" green="0.12156863" blue="0.1254902" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>'
+          for sb in ("LaunchScreen-iPhone.storyboard", "LaunchScreen-iPad.storyboard"):
+              p = os.path.join(work_dir, sb)
+              if os.path.exists(p):
+                  txt = open(p, "r", encoding="utf-8").read()
+                  new_txt, n = re.subn(r'<color key="backgroundColor"[^>]*/>', dark_color_tag, txt)
+                  if n > 0:
+                      open(p, "w", encoding="utf-8").write(new_txt)
+                      print(f"Patched {sb} backgroundColor -> #1F1F20 ({n} replacements)")
+          PYEOF
 
       - name: Compile Unity iOS ARM64 App via Xcode
         run: |
@@ -125,6 +182,6 @@ jobs:
             gh release upload "$OUT_TAG" "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" --clobber
           else
             gh release create "$OUT_TAG" "$GITHUB_WORKSPACE/AvatarStarMobile.ipa" \
-              --title "AvatarStar VN Mobile iOS Slim (.IPA) v3.1.0 - Liquid Glass UI, PC Q/E/F Skills, Centered Throne, Song Am & Hyper-Realistic Day/Night Sky" \
-              --notes "AvatarStar VN Mobile iOS ARM64 Slim IPA v3.1.0 (Build 31)."
+              --title "AvatarStar VN Mobile iOS (.IPA) ${OUT_TAG}" \
+              --notes "AvatarStar VN Mobile iOS ARM64 IPA (${OUT_TAG})."
           fi
