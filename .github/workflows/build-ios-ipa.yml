@@ -51,37 +51,46 @@ jobs:
         run: |
           set -euo pipefail
           echo "=== Installed Xcode bundles on $(sw_vers -productName) $(sw_vers -productVersion) ==="
-          ls -d /Applications/Xcode*.app || true
-          BEST_XCODE=""
-          BEST_SCORE=0
-          for app in /Applications/Xcode*.app; do
-            [ -d "$app" ] || continue
-            SDK_DIR="$app/Contents/Developer/Platforms/iPhoneOS.platform/SDKs"
-            SDK_VER=""
-            for sdk in "$SDK_DIR"/iPhoneOS[0-9]*.sdk; do
-              [ -d "$sdk" ] || continue
-              BASE=$(basename "$sdk" .sdk)
-              VER="${BASE#iPhoneOS}"
-              if [ -n "$VER" ]; then SDK_VER="$VER"; fi
-            done
-            echo "  $app -> iPhoneOS SDK: ${SDK_VER:-unknown}"
-            if [ -n "$SDK_VER" ]; then
-              MAJ="${SDK_VER%%.*}"
-              MIN="${SDK_VER#*.}"
-              [ "$MIN" = "$SDK_VER" ] && MIN=0
-              MIN="${MIN%%.*}"
-              SCORE=$((MAJ * 100 + MIN))
-              if [ "$MAJ" -ge "$MIN_SDK_MAJOR" ] && [ "$SCORE" -gt "$BEST_SCORE" ]; then
-                BEST_SCORE="$SCORE"
-                BEST_XCODE="$app"
-              fi
-            fi
-          done
-          if [ -z "$BEST_XCODE" ]; then
+          BEST_XCODE=$(python3 - "$MIN_SDK_MAJOR" <<'PYEOF'
+          import glob, os, plistlib, sys
+
+          min_maj = int(sys.argv[1])
+          seen = set()
+          candidates = []
+          for app in sorted(glob.glob("/Applications/Xcode*.app")):
+              real = os.path.realpath(app)
+              if real in seen or not os.path.isdir(real):
+                  continue
+              seen.add(real)
+              plist_path = os.path.join(real, "Contents/Developer/Platforms/iPhoneOS.platform/SDKs/iPhoneOS.sdk/SDKSettings.plist")
+              if not os.path.exists(plist_path):
+                  # Fallback: scan any iPhoneOS*.sdk/SDKSettings.plist
+                  matches = glob.glob(os.path.join(real, "Contents/Developer/Platforms/iPhoneOS.platform/SDKs/iPhoneOS*.sdk/SDKSettings.plist"))
+                  plist_path = matches[0] if matches else ""
+              ver_str = ""
+              if plist_path and os.path.exists(plist_path):
+                  pl = plistlib.loads(open(plist_path, "rb").read())
+                  ver_str = str(pl.get("Version") or "")
+              print(f"  {real} -> iPhoneOS SDK: {ver_str or 'unknown'}", file=sys.stderr)
+              if ver_str:
+                  parts = [int(x) for x in ver_str.split(".") if x.isdigit()]
+                  maj = parts[0] if len(parts) > 0 else 0
+                  minor = parts[1] if len(parts) > 1 else 0
+                  patch = parts[2] if len(parts) > 2 else 0
+                  if maj >= min_maj:
+                      candidates.append(((maj, minor, patch), real, ver_str))
+
+          if not candidates:
+              sys.exit(2)
+          candidates.sort()
+          best_ver, best_app, ver_str = candidates[-1]
+          print(f"Selected: {best_app} (iOS SDK {ver_str})", file=sys.stderr)
+          print(best_app)
+          PYEOF
+          ) || {
             echo "::error::No Xcode with iOS SDK >= ${MIN_SDK_MAJOR} found on this runner! Use runner=macos-26 or macos-latest."
             exit 1
-          fi
-          echo "Selecting Xcode: $BEST_XCODE (score=$BEST_SCORE)"
+          }
           sudo xcode-select -s "$BEST_XCODE/Contents/Developer"
           xcodebuild -version
           xcodebuild -showsdks | grep -i iphoneos
