@@ -212,13 +212,26 @@ jobs:
                   "const int frequency = UnityGetAccelerometerFrequency() > 0 ? UnityGetAccelerometerFrequency() : 60;"
               )
               sens_new = re.sub(
+                  r"static\s+float\s+sUpdateInterval\s*=\s*[^;]+;",
+                  "static float sUpdateInterval = 1.0f / 120.0f;",
+                  sens_new
+              )
+              sens_new = re.sub(
                   r"static\s+float\s+sUserUpdateInterval\s*=\s*[^;]+;",
                   "static float sUserUpdateInterval = 1.0f / 120.0f;",
                   sens_new
               )
+              sens_new = sens_new.replace(
+                  "[sMotionManager startGyroUpdates];\n        [sMotionManager setGyroUpdateInterval: sUpdateInterval];",
+                  "[sMotionManager setGyroUpdateInterval: (sUpdateInterval > 0.0f ? sUpdateInterval : sUserUpdateInterval)];\n        [sMotionManager startGyroUpdates];"
+              )
+              sens_new = sens_new.replace(
+                  "[sMotionManager startDeviceMotionUpdates];\n        [sMotionManager setDeviceMotionUpdateInterval: sUpdateInterval];",
+                  "[sMotionManager setDeviceMotionUpdateInterval: (sUpdateInterval > 0.0f ? sUpdateInterval : sUserUpdateInterval)];\n        [sMotionManager startDeviceMotionUpdates];"
+              )
               assert sens_new != sens_txt, "Expected iPhone_Sensors.mm patches to apply!"
               open(sens_path, "w", encoding="utf-8").write(sens_new)
-              print("Patched Classes/iPhone_Sensors.mm -> 120Hz Gyroscope & 60Hz Accelerometer fallback")
+              print("Patched Classes/iPhone_Sensors.mm -> 120Hz Gyroscope (sUpdateInterval + pre-start interval) & 60Hz Accelerometer fallback")
 
           info_plist = os.path.join(work_dir, "Info.plist")
           if os.path.exists(info_plist):
@@ -366,6 +379,13 @@ jobs:
                   prev_insn = insn
               assert found_enable_true, "FATAL: Did not find BL _UnityEnableGyroscope(true) inside RegisterFeatures!"
               print("✓ Verified ARM64 UnityFramework machine code: RegisterFeatures() calls UnityEnableGyroscope(true)!")
+
+              meta_path = os.path.join(app_path, "Data", "Managed", "Metadata", "global-metadata.dat")
+              assert os.path.exists(meta_path), f"Missing {meta_path}"
+              meta_bytes = open(meta_path, "rb").read()
+              for req_sym in (b"Gyroscope", b"get_gyro", b"get_rotationRateUnbiased", b"get_gravity", b"get_acceleration"):
+                  assert (b"\x00" + req_sym + b"\x00") in meta_bytes, f"FATAL: {req_sym.decode()} was STRIPPED from global-metadata.dat! Use v5.11.10+ Xcode archive."
+              print("✓ Verified global-metadata.dat preserves UnityEngine.Gyroscope + get_rotationRateUnbiased + get_gravity + get_acceleration!")
           PYEOF
 
           echo "Packaging .app bundle: $APP_PATH"
