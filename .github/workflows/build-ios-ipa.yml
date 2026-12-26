@@ -45,6 +45,11 @@ on:
         type: boolean
         required: false
         default: true
+      enable_uiscene:
+        description: 'Adopt iOS 27 mandatory UIKit UIScene lifecycle (TN3187: Info.plist UIApplicationSceneManifest + UnityScene + UnityAppController + DisplayManager)'
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: write
@@ -144,17 +149,18 @@ jobs:
           PYEOF
           rm -f "$ZIP_PATH"
 
-      - name: Enforce Clean Dark LaunchScreen, iOS ${{ inputs.min_ios_version || '15.0' }}+ Target & Native 120Hz Gyroscope
+      - name: Enforce Clean Dark LaunchScreen, iOS ${{ inputs.min_ios_version || '15.0' }}+ Target, UIScene Lifecycle & Native 120Hz Gyroscope
         env:
           CLEAN_LAUNCH: ${{ inputs.clean_dark_launch_screen }}
           MIN_IOS: ${{ inputs.min_ios_version || '15.0' }}
           BUNDLE_VER: ${{ inputs.bundle_version }}
           ENABLE_GYRO: ${{ inputs.enable_native_gyro }}
+          ENABLE_UISCENE: ${{ inputs.enable_uiscene }}
         run: |
           set -euo pipefail
           PROJ_PATH=$(find "$RUNNER_TEMP/xcode_src" -maxdepth 3 -name "Unity-iPhone.xcodeproj" | head -n 1)
           WORK_DIR=$(dirname "$PROJ_PATH")
-          python3 - "$WORK_DIR" "$CLEAN_LAUNCH" "$MIN_IOS" "$BUNDLE_VER" "$ENABLE_GYRO" <<'PYEOF'
+          python3 - "$WORK_DIR" "$CLEAN_LAUNCH" "$MIN_IOS" "$BUNDLE_VER" "$ENABLE_GYRO" "$ENABLE_UISCENE" <<'PYEOF'
           import os, plistlib, re, struct, sys, zlib
 
           work_dir = sys.argv[1]
@@ -162,6 +168,7 @@ jobs:
           min_ios = sys.argv[3]
           bundle_ver = sys.argv[4].strip()
           enable_gyro = sys.argv[5].lower() == "true"
+          enable_uiscene = sys.argv[6].lower() == "true"
 
           if clean_launch:
               def make_solid_png(r, g, b, a=255):
@@ -233,6 +240,318 @@ jobs:
               open(sens_path, "w", encoding="utf-8").write(sens_new)
               print("Patched Classes/iPhone_Sensors.mm -> 120Hz Gyroscope (sUpdateInterval + pre-start interval) & 60Hz Accelerometer fallback")
 
+          if enable_uiscene:
+              import textwrap
+
+              # 1. Add Classes/UI/UnityScene.h & Classes/UI/UnityScene.mm (exported from UnityFramework with visibility("default"))
+              ui_dir = os.path.join(work_dir, "Classes", "UI")
+              os.makedirs(ui_dir, exist_ok=True)
+              unity_scene_h = textwrap.dedent("""\
+              #pragma once
+              #import <UIKit/UIKit.h>
+
+              __attribute__ ((visibility("default")))
+              @interface UnityScene : UIResponder <UIWindowSceneDelegate>
+              @property (strong, nonatomic) UIWindow* window;
+              @end
+              """)
+              unity_scene_mm = textwrap.dedent("""\
+              #import "UnityScene.h"
+              #import "UnityViewControllerBase.h"
+              #include "UnityAppController.h"
+              #include "Unity/UnityInterface.h"
+              #import "PluginBase/AppDelegateListener.h"
+              #include <stdio.h>
+
+              @implementation UnityScene
+              {
+                  UIOpenURLContext* _pendingURLContext;
+                  NSUserActivity* _pendingUserActivity;
+              }
+
+              - (void)sceneDidBecomeActive:(UIScene*)scene
+              {
+                  ::printf("-> sceneDidBecomeActive()\\n");
+                  UnityAppController* appController = GetAppController();
+                  if ([appController respondsToSelector: @selector(applicationDidBecomeActive:)])
+                  {
+                      [appController applicationDidBecomeActive: UIApplication.sharedApplication];
+                  }
+                  if (self.window == nil && appController.window != nil)
+                      self.window = appController.window;
+              }
+
+              - (void)sceneWillResignActive:(UIScene*)scene
+              {
+                  ::printf("-> sceneWillResignActive()\\n");
+                  UnityAppController* appController = GetAppController();
+                  if ([appController respondsToSelector: @selector(applicationWillResignActive:)])
+                  {
+                      [appController applicationWillResignActive: UIApplication.sharedApplication];
+                  }
+              }
+
+              - (void)sceneWillEnterForeground:(UIScene*)scene
+              {
+                  ::printf("-> sceneWillEnterForeground()\\n");
+                  UnityAppController* appController = GetAppController();
+                  UIWindowScene* windowScene = [scene isKindOfClass: [UIWindowScene class]] ? (UIWindowScene*)scene : nil;
+                  [appController initUnityWithScene: windowScene];
+                  if (self.window == nil && appController.window != nil)
+                      self.window = appController.window;
+
+                  if (_pendingURLContext != nil)
+                      [self applyURL: _pendingURLContext.URL sourceApplication: _pendingURLContext.options.sourceApplication annotation: _pendingURLContext.options.annotation];
+                  else if (_pendingUserActivity != nil)
+                      [self applyURL: _pendingUserActivity.webpageURL sourceApplication: nil annotation: nil];
+                  _pendingURLContext = nil;
+                  _pendingUserActivity = nil;
+
+                  if ([appController respondsToSelector: @selector(applicationWillEnterForeground:)])
+                  {
+                      [appController applicationWillEnterForeground: UIApplication.sharedApplication];
+                  }
+              }
+
+              - (void)sceneDidEnterBackground:(UIScene*)scene
+              {
+                  ::printf("-> sceneDidEnterBackground()\\n");
+                  UnityAppController* appController = GetAppController();
+                  if ([appController respondsToSelector: @selector(applicationDidEnterBackground:)])
+                  {
+                      [appController applicationDidEnterBackground: UIApplication.sharedApplication];
+                  }
+              }
+
+              - (void)scene:(UIScene*)scene openURLContexts:(NSSet<UIOpenURLContext*>*)URLContexts
+              {
+                  UIOpenURLContext* ctx = [self firstValidContextFromContexts: URLContexts];
+                  if (ctx != nil)
+                      [self applyURL: ctx.URL sourceApplication: ctx.options.sourceApplication annotation: ctx.options.annotation];
+              }
+
+              - (void)scene:(UIScene*)scene willConnectToSession:(UISceneSession*)session options:(UISceneConnectionOptions*)connectionOptions
+              {
+                  ::printf("-> scene:willConnectToSession:options:()\\n");
+                  _pendingURLContext = [self firstValidContextFromContexts: connectionOptions.URLContexts];
+                  _pendingUserActivity = [self firstBrowsingActivityFromActivities: connectionOptions.userActivities];
+
+                  NSURL* url = [self pendingURL];
+                  if (url != nil)
+                  {
+                      [GetAppController() initUnityApplicationNoGraphics];
+                      UnitySetAbsoluteURL(url.absoluteString.UTF8String);
+                  }
+              }
+
+              - (void)scene:(UIScene*)scene continueUserActivity:(NSUserActivity*)userActivity
+              {
+                  if (userActivity != nil)
+                      [self applyURL: userActivity.webpageURL sourceApplication: nil annotation: nil];
+              }
+
+              - (UIOpenURLContext*)firstValidContextFromContexts:(NSSet<UIOpenURLContext*>*)contexts
+              {
+                  for (UIOpenURLContext* ctx in contexts)
+                  {
+                      if (ctx.URL != nil && ctx.URL.absoluteString != nil)
+                          return ctx;
+                  }
+                  return nil;
+              }
+
+              - (NSURL*)pendingURL
+              {
+                  if (_pendingURLContext != nil) return _pendingURLContext.URL;
+                  if (_pendingUserActivity != nil) return _pendingUserActivity.webpageURL;
+                  return nil;
+              }
+
+              - (NSUserActivity*)firstBrowsingActivityFromActivities:(NSSet<NSUserActivity*>*)activities
+              {
+                  for (NSUserActivity* activity in activities)
+                  {
+                      if ([activity.activityType isEqualToString: NSUserActivityTypeBrowsingWeb] &&
+                          activity.webpageURL != nil && activity.webpageURL.absoluteString != nil)
+                          return activity;
+                  }
+                  return nil;
+              }
+
+              - (void)applyURL:(NSURL*)url sourceApplication:(NSString*)sourceApplication annotation:(id)annotation
+              {
+                  if (url == nil || url.absoluteString == nil)
+                      return;
+                  UnitySetAbsoluteURL(url.absoluteString.UTF8String);
+                  NSMutableDictionary<NSString*, id>* notifData = [NSMutableDictionary dictionaryWithCapacity: 3];
+                  notifData[@"url"] = url;
+                  if (sourceApplication != nil) notifData[@"sourceApplication"] = sourceApplication;
+                  if (annotation != nil) notifData[@"annotation"] = annotation;
+                  AppController_SendNotificationWithArg(kUnityOnOpenURL, notifData);
+              }
+
+              @end
+              """)
+              open(os.path.join(ui_dir, "UnityScene.h"), "w", encoding="utf-8").write(unity_scene_h)
+              open(os.path.join(ui_dir, "UnityScene.mm"), "w", encoding="utf-8").write(unity_scene_mm)
+              print("Created Classes/UI/UnityScene.h & Classes/UI/UnityScene.mm")
+
+              # 2. Patch Classes/UnityAppController.h
+              uac_h_path = os.path.join(work_dir, "Classes", "UnityAppController.h")
+              assert os.path.exists(uac_h_path), f"Missing {uac_h_path}"
+              uac_h = open(uac_h_path, "r", encoding="utf-8").read()
+              if "initUnityWithScene:" not in uac_h:
+                  uac_h_new = uac_h
+                  if "@class UIWindowScene;" not in uac_h_new and "@class DisplayConnection;" in uac_h_new:
+                      uac_h_new = uac_h_new.replace(
+                          "@class DisplayConnection;",
+                          "@class DisplayConnection;\n@class UIWindowScene;",
+                          1
+                      )
+                  anchor_h = "- (void)startUnity:(UIApplication*)application;"
+                  assert anchor_h in uac_h_new, "Missing startUnity declaration in UnityAppController.h"
+                  uac_h_new = uac_h_new.replace(
+                      anchor_h,
+                      "- (void)initUnityApplicationNoGraphics;\n- (void)initUnityWithScene:(UIWindowScene*)scene;\n- (void)startUnity;\n- (void)startUnity:(UIApplication*)application;",
+                      1
+                  )
+                  open(uac_h_path, "w", encoding="utf-8").write(uac_h_new)
+                  print("Patched Classes/UnityAppController.h with UIScene init methods")
+
+              # 3. Patch Classes/UnityAppController.mm
+              uac_mm_path = os.path.join(work_dir, "Classes", "UnityAppController.mm")
+              assert os.path.exists(uac_mm_path), f"Missing {uac_mm_path}"
+              uac_mm = open(uac_mm_path, "r", encoding="utf-8").read()
+              if "initUnityWithScene:" not in uac_mm:
+                  # 3a. Provide - (void)startUnity and keep - (void)startUnity:(UIApplication*)application forwarding
+                  old_start = "- (void)startUnity:(UIApplication*)application\n{"
+                  assert old_start in uac_mm, "Missing startUnity: implementation in UnityAppController.mm"
+                  uac_mm = uac_mm.replace(
+                      old_start,
+                      "- (void)startUnity:(UIApplication*)application\n{\n    [self startUnity];\n}\n\n- (void)startUnity\n{",
+                      1
+                  )
+
+                  # 3b. Remove legacy initUnityWithApplication: call from didFinishLaunchingWithOptions:
+                  did_finish_pat = re.compile(
+                      r"[ \t]*// if application is in background,.*?\n[ \t]*if\s*\(UIApplication\.sharedApplication\.applicationState\s*==\s*UIApplicationStateBackground\)\s*return YES;\s*\[self initUnityWithApplication:\s*application\];\s*return YES;",
+                      re.DOTALL
+                  )
+                  uac_mm, n_df = did_finish_pat.subn("    return YES;", uac_mm, count=1)
+                  assert n_df == 1, "Failed to patch didFinishLaunchingWithOptions: in UnityAppController.mm"
+
+                  # 3c. Replace initUnityWithApplication: with initUnityWithScene:
+                  init_app_pat = re.compile(
+                      r"- \(void\)initUnityWithApplication:\(UIApplication\*\)application\s*\{.*?\n\}",
+                      re.DOTALL
+                  )
+                  init_scene_impl = textwrap.dedent("""\
+                  - (void)initUnityWithScene:(UIWindowScene*)scene
+                  {
+                      if (_unityEngineInitialized)
+                          return;
+                      _unityEngineInitialized = true;
+
+                      // basic unity init
+                      [self initUnityApplicationNoGraphics];
+
+                      [self selectRenderingAPI];
+                      [UnityRenderingView InitializeForAPI: self.renderingAPI];
+
+                  #if !PLATFORM_VISIONOS
+                      if (scene == nil)
+                          scene = [self pickStartupWindowScene: UIApplication.sharedApplication.connectedScenes];
+                      if (scene != nil)
+                          _window = [[UIWindow alloc] initWithWindowScene: scene];
+                      else
+                          _window = [[UIWindow alloc] initWithFrame: [UIScreen mainScreen].bounds];
+                  #else
+                      _window = [[UIWindow alloc] init];
+                  #endif
+
+                      _unityView = [self createUnityView];
+
+                      [DisplayManager Initialize];
+                      _mainDisplay = [DisplayManager Instance].mainDisplay;
+                      [_mainDisplay createWithWindow: _window andView: _unityView];
+
+                      [self createUI];
+                      [self preStartUnity];
+
+                      // if you wont use keyboard you may comment it out at save some memory
+                      [KeyboardDelegate Initialize];
+
+                  #if UNITY_DEVELOPER_BUILD
+                      [self performSelector: @selector(startUnity) withObject: nil afterDelay: 0];
+                  #else
+                      [self startUnity];
+                  #endif
+                  }""")
+                  uac_mm, n_init = init_app_pat.subn(init_scene_impl, uac_mm, count=1)
+                  assert n_init == 1, "Failed to replace initUnityWithApplication: in UnityAppController.mm"
+
+                  # 3d. Update applicationDidBecomeActive: fallback to call initUnityWithScene:
+                  old_active_fb = "[self initUnityWithApplication: application];"
+                  assert old_active_fb in uac_mm, "Missing initUnityWithApplication: fallback in applicationDidBecomeActive:"
+                  uac_mm = uac_mm.replace(
+                      old_active_fb,
+                      "UIWindowScene* scene = [self pickStartupWindowScene: application.connectedScenes];\n        [self initUnityWithScene: scene];",
+                      1
+                  )
+                  assert "initUnityWithApplication:" not in re.sub(r"//.*", "", uac_mm), "Residual initUnityWithApplication: call found!"
+                  open(uac_mm_path, "w", encoding="utf-8").write(uac_mm)
+                  print("Patched Classes/UnityAppController.mm for UIScene lifecycle")
+
+              # 4. Patch Classes/Unity/DisplayManager.mm (replace deprecated window.screen with window.windowScene)
+              dm_path = os.path.join(work_dir, "Classes", "Unity", "DisplayManager.mm")
+              assert os.path.exists(dm_path), f"Missing {dm_path}"
+              dm_txt = open(dm_path, "r", encoding="utf-8").read()
+              if "sceneForScreen:" not in dm_txt:
+                  scene_helper = textwrap.dedent("""\
+                  #if !PLATFORM_VISIONOS
+                  - (UIWindowScene*)sceneForScreen:(UIScreen*)screen
+                  {
+                      for (UIScene* scene in UIApplication.sharedApplication.connectedScenes)
+                      {
+                          if ([scene isKindOfClass: [UIWindowScene class]])
+                          {
+                              UIWindowScene* windowScene = (UIWindowScene*)scene;
+                              if (windowScene.screen == screen)
+                                  return windowScene;
+                          }
+                      }
+                      return nil;
+                  }
+                  #endif
+
+                  - (void)createView:(BOOL)useForRendering showRightAway:(BOOL)showRightAway;""")
+                  assert "- (void)createView:(BOOL)useForRendering showRightAway:(BOOL)showRightAway;" in dm_txt
+                  dm_new = dm_txt.replace("- (void)createView:(BOOL)useForRendering showRightAway:(BOOL)showRightAway;", scene_helper, 1)
+                  dm_new = dm_new.replace("window.screen = _screen;", "window.windowScene = [self sceneForScreen: _screen];", 1)
+                  old_show_win = textwrap.dedent("""\
+                  - (void)shouldShowWindow:(BOOL)show
+                  {
+                      _window.hidden = show ? NO : YES;
+                  #if !PLATFORM_VISIONOS
+                      _window.screen = show ? _screen : nil;
+                  #endif
+                  }""")
+                  new_show_win = textwrap.dedent("""\
+                  - (void)shouldShowWindow:(BOOL)show
+                  {
+                      if (_window.hidden != show)
+                          return;
+                      _window.hidden = !show;
+                  #if !PLATFORM_VISIONOS
+                      _window.windowScene = show ? [self sceneForScreen: _screen] : nil;
+                  #endif
+                  }""")
+                  assert old_show_win in dm_new, "Missing shouldShowWindow: in DisplayManager.mm"
+                  dm_new = dm_new.replace(old_show_win, new_show_win, 1)
+                  assert dm_new != dm_txt, "Failed to patch DisplayManager.mm"
+                  open(dm_path, "w", encoding="utf-8").write(dm_new)
+                  print("Patched Classes/Unity/DisplayManager.mm -> window.windowScene")
+
           info_plist = os.path.join(work_dir, "Info.plist")
           if os.path.exists(info_plist):
               pl = plistlib.loads(open(info_plist, "rb").read())
@@ -241,6 +560,20 @@ jobs:
                   pl["NSMotionUsageDescription"] = "AvatarStar VN sử dụng cảm biến con quay hồi chuyển (Gyroscope) để xoay tâm ngắm mượt chuẩn PUBG."
                   changed = True
                   print("Injected NSMotionUsageDescription into Info.plist")
+              if enable_uiscene:
+                  pl["UIApplicationSceneManifest"] = {
+                      "UIApplicationSupportsMultipleScenes": False,
+                      "UISceneConfigurations": {
+                          "UIWindowSceneSessionRoleApplication": [
+                              {
+                                  "UISceneConfigurationName": "Default Configuration",
+                                  "UISceneDelegateClassName": "UnityScene",
+                              }
+                          ]
+                      },
+                  }
+                  changed = True
+                  print("Injected UIApplicationSceneManifest (UnityScene) into Info.plist")
               if bundle_ver:
                   pl["CFBundleVersion"] = bundle_ver
                   changed = True
@@ -254,8 +587,58 @@ jobs:
               txt = open(pbx, "r", encoding="utf-8").read()
               new_txt, n = re.subn(r'IPHONEOS_DEPLOYMENT_TARGET\s*=\s*[0-9.]+;', f'IPHONEOS_DEPLOYMENT_TARGET = {min_ios};', txt)
               if n > 0:
-                  open(pbx, "w", encoding="utf-8").write(new_txt)
                   print(f"Patched project.pbxproj IPHONEOS_DEPLOYMENT_TARGET -> {min_ios} ({n} occurrences)")
+
+              if enable_uiscene and "UnityScene.mm" not in new_txt:
+                  # Wire Classes/UI/UnityScene.h and Classes/UI/UnityScene.mm into UnityFramework target
+                  bf_anchor = '9D25ABBB213FB6E300354C27 /* UnityViewControllerBase.mm in Sources */ = {isa = PBXBuildFile; fileRef = 8A7939FC1ED2F53200B44EF1 /* UnityViewControllerBase.mm */; };'
+                  assert bf_anchor in new_txt, "Missing PBXBuildFile anchor for UnityViewControllerBase.mm"
+                  new_txt = new_txt.replace(
+                      bf_anchor,
+                      bf_anchor
+                      + '\n\t\tAA2700012700000100000001 /* UnityScene.mm in Sources */ = {isa = PBXBuildFile; fileRef = AA2700022700000200000002 /* UnityScene.mm */; };'
+                      + '\n\t\tAA2700032700000300000003 /* UnityScene.h in Headers */ = {isa = PBXBuildFile; fileRef = AA2700042700000400000004 /* UnityScene.h */; };',
+                      1
+                  )
+
+                  fr_anchor = '8A7939FC1ED2F53200B44EF1 /* UnityViewControllerBase.mm */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.objcpp; path = UnityViewControllerBase.mm; sourceTree = "<group>"; };'
+                  assert fr_anchor in new_txt, "Missing PBXFileReference anchor for UnityViewControllerBase.mm"
+                  new_txt = new_txt.replace(
+                      fr_anchor,
+                      fr_anchor
+                      + '\n\t\tAA2700042700000400000004 /* UnityScene.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = UnityScene.h; sourceTree = "<group>"; };'
+                      + '\n\t\tAA2700022700000200000002 /* UnityScene.mm */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.objcpp; path = UnityScene.mm; sourceTree = "<group>"; };',
+                      1
+                  )
+
+                  grp_anchor = '8A7939FC1ED2F53200B44EF1 /* UnityViewControllerBase.mm */,'
+                  assert grp_anchor in new_txt, "Missing UI PBXGroup anchor for UnityViewControllerBase.mm"
+                  new_txt = new_txt.replace(
+                      grp_anchor,
+                      grp_anchor
+                      + '\n\t\t\t\tAA2700042700000400000004 /* UnityScene.h */,'
+                      + '\n\t\t\t\tAA2700022700000200000002 /* UnityScene.mm */,',
+                      1
+                  )
+
+                  hdr_anchor = '8BEDFA3929C88F86007F26D7 /* UnityViewControllerBase+visionOS.h in Headers */,'
+                  if hdr_anchor in new_txt:
+                      new_txt = new_txt.replace(
+                          hdr_anchor,
+                          hdr_anchor + '\n\t\t\t\tAA2700032700000300000003 /* UnityScene.h in Headers */,',
+                          1
+                      )
+
+                  src_anchor = '9D25ABBB213FB6E300354C27 /* UnityViewControllerBase.mm in Sources */,'
+                  assert src_anchor in new_txt, "Missing UnityFramework PBXSourcesBuildPhase anchor for UnityViewControllerBase.mm"
+                  new_txt = new_txt.replace(
+                      src_anchor,
+                      src_anchor + '\n\t\t\t\tAA2700012700000100000001 /* UnityScene.mm in Sources */,',
+                      1
+                  )
+                  print("Wired UnityScene.h & UnityScene.mm into UnityFramework target in project.pbxproj")
+
+              open(pbx, "w", encoding="utf-8").write(new_txt)
           PYEOF
 
       - name: Compile Unity iOS ARM64 App via Xcode
@@ -296,11 +679,12 @@ jobs:
             DEBUG_INFORMATION_FORMAT="dwarf" \
             build
 
-      - name: Verify SDK/Target, Native CoreMotion Gyro & Ad-Hoc Sign AvatarStarMobile.ipa
+      - name: Verify SDK/Target, UIScene Lifecycle, Native CoreMotion Gyro & Ad-Hoc Sign AvatarStarMobile.ipa
         env:
           MIN_IOS: ${{ inputs.min_ios_version || '15.0' }}
           MIN_SDK_MAJOR: ${{ inputs.min_sdk_major || '26' }}
           ENABLE_GYRO: ${{ inputs.enable_native_gyro }}
+          ENABLE_UISCENE: ${{ inputs.enable_uiscene }}
         run: |
           set -euo pipefail
           APP_PATH=$(find "$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos" -maxdepth 1 -name "*.app" | head -n 1)
@@ -309,14 +693,15 @@ jobs:
             find "$RUNNER_TEMP/DerivedData" -maxdepth 4
             exit 1
           fi
-          echo "Verifying .app Info.plist & UnityFramework ARM64 Gyro: $APP_PATH"
-          python3 - "$APP_PATH" "$MIN_IOS" "$MIN_SDK_MAJOR" "$ENABLE_GYRO" <<'PYEOF'
+          echo "Verifying .app Info.plist, UIScene & UnityFramework ARM64 Gyro: $APP_PATH"
+          python3 - "$APP_PATH" "$MIN_IOS" "$MIN_SDK_MAJOR" "$ENABLE_GYRO" "$ENABLE_UISCENE" <<'PYEOF'
           import os, plistlib, struct, sys
 
           app_path = sys.argv[1]
           min_ios_req = tuple(int(x) for x in sys.argv[2].split("."))
           min_sdk_req = int(sys.argv[3])
           verify_gyro = sys.argv[4].lower() == "true"
+          verify_uiscene = sys.argv[5].lower() == "true"
 
           pl = plistlib.loads(open(os.path.join(app_path, "Info.plist"), "rb").read())
           for k in ("CFBundleShortVersionString", "CFBundleVersion", "MinimumOSVersion", "DTPlatformVersion", "DTSDKName", "DTXcode", "NSMotionUsageDescription"):
@@ -329,37 +714,53 @@ jobs:
           assert dt_maj >= min_sdk_req, f"DTPlatformVersion SDK too low: {dt_ver} < {min_sdk_req}"
           print(f"✓ Verified App Store Connect compliance: iOS SDK {dt_ver} (>= {min_sdk_req}) & MinimumOSVersion {min_os} (>= {sys.argv[2]})")
 
-          if verify_gyro:
-              uf_path = os.path.join(app_path, "Frameworks", "UnityFramework.framework", "UnityFramework")
-              assert os.path.exists(uf_path), f"Missing {uf_path}"
-              data = open(uf_path, "rb").read()
-              ncmds = struct.unpack_from("<I", data, 16)[0]
-              off = 32
-              symoff = nsyms = stroff = strsize = 0
-              text_vm = text_foff = 0
-              for _ in range(ncmds):
-                  cmd, cmdsize = struct.unpack_from("<II", data, off)
-                  if cmd == 0x2:
-                      symoff, nsyms, stroff, strsize = struct.unpack_from("<IIII", data, off + 8)
-                  elif cmd == 0x19 and data[off+8:off+24].rstrip(b'\0') == b"__TEXT":
-                      nsects = struct.unpack_from("<I", data, off + 64)[0]
-                      s_off = off + 72
-                      for _ in range(nsects):
-                          if data[s_off:s_off+16].rstrip(b'\0') == b"__text":
-                              text_vm, _, text_foff = struct.unpack_from("<QQI", data, s_off + 32)
-                          s_off += 80
-                  off += cmdsize
+          uf_path = os.path.join(app_path, "Frameworks", "UnityFramework.framework", "UnityFramework")
+          assert os.path.exists(uf_path), f"Missing {uf_path}"
+          data = open(uf_path, "rb").read()
+          ncmds = struct.unpack_from("<I", data, 16)[0]
+          off = 32
+          symoff = nsyms = stroff = strsize = 0
+          text_vm = text_foff = 0
+          for _ in range(ncmds):
+              cmd, cmdsize = struct.unpack_from("<II", data, off)
+              if cmd == 0x2:
+                  symoff, nsyms, stroff, strsize = struct.unpack_from("<IIII", data, off + 8)
+              elif cmd == 0x19 and data[off+8:off+24].rstrip(b'\0') == b"__TEXT":
+                  nsects = struct.unpack_from("<I", data, off + 64)[0]
+                  s_off = off + 72
+                  for _ in range(nsects):
+                      if data[s_off:s_off+16].rstrip(b'\0') == b"__text":
+                          text_vm, _, text_foff = struct.unpack_from("<QQI", data, s_off + 32)
+                      s_off += 80
+              off += cmdsize
 
-              reg_addr = gyro_addr = 0
-              for i in range(nsyms):
-                  n_strx, _, _, _, n_value = struct.unpack_from("<IBBHQ", data, symoff + i * 16)
-                  if n_strx == 0 or n_strx >= strsize: continue
-                  end = data.find(b'\0', stroff + n_strx)
-                  nm = data[stroff + n_strx:end]
-                  if nm == b"__Z16RegisterFeaturesv":
-                      reg_addr = n_value
-                  elif nm == b"_UnityEnableGyroscope":
-                      gyro_addr = n_value
+          reg_addr = gyro_addr = 0
+          has_unity_scene_cls = False
+          has_init_with_scene = False
+          for i in range(nsyms):
+              n_strx, n_type, _, _, n_value = struct.unpack_from("<IBBHQ", data, symoff + i * 16)
+              if n_strx == 0 or n_strx >= strsize: continue
+              end = data.find(b'\0', stroff + n_strx)
+              nm = data[stroff + n_strx:end]
+              if nm == b"__Z16RegisterFeaturesv":
+                  reg_addr = n_value
+              elif nm == b"_UnityEnableGyroscope":
+                  gyro_addr = n_value
+              elif nm == b"_OBJC_CLASS_$_UnityScene" and (n_type & 0x01):
+                  has_unity_scene_cls = True
+              elif b"initUnityWithScene:" in nm:
+                  has_init_with_scene = True
+
+          if verify_uiscene:
+              manifest = pl.get("UIApplicationSceneManifest")
+              assert isinstance(manifest, dict), "FATAL: Missing UIApplicationSceneManifest in Info.plist!"
+              cfgs = manifest.get("UISceneConfigurations", {}).get("UIWindowSceneSessionRoleApplication", [])
+              assert cfgs and cfgs[0].get("UISceneDelegateClassName") == "UnityScene", f"FATAL: Unexpected UIApplicationSceneManifest: {manifest}"
+              assert has_unity_scene_cls, "FATAL: _OBJC_CLASS_$_UnityScene not exported in UnityFramework!"
+              assert has_init_with_scene, "FATAL: -[UnityAppController initUnityWithScene:] not compiled in UnityFramework!"
+              print("✓ Verified iOS 27 UIScene lifecycle: Info.plist UIApplicationSceneManifest + exported _OBJC_CLASS_$_UnityScene + initUnityWithScene:!")
+
+          if verify_gyro:
               assert reg_addr and gyro_addr, f"Missing symbols: reg={hex(reg_addr)} gyro={hex(gyro_addr)}"
 
               foff = text_foff + (reg_addr - text_vm)
